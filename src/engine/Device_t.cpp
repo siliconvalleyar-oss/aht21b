@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <mutex>
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
@@ -57,6 +58,10 @@ std::string timestamp() {
 Device_t::Device_t(int argc, char* argv[]) : argc_(argc), argv_(argv) {}
 
 Device_t::~Device_t() {
+    if (webServer_) {
+        webServer_->stop();
+        webServer_.reset();
+    }
     // Apagar el display (libera el bus) y cerrar bcm2835 si se inicializó.
     if (oled_ != nullptr) {
         oled_->OLEDclearBuffer();
@@ -86,7 +91,7 @@ bool Device_t::handleCliFlags() {
             std::printf(
                 "Usage: App [options]\n"
                 "Reads temperature/humidity (AHT21B) and light (BH1750) over\n"
-                "I2C using bcm2835, with an optional SSD1306 OLED display.\n\n"
+                "I2C using bcm2835, with an optional SSD1306 OLED display and HTTP server.\n\n"
                 "Options:\n"
                 "  --version, -v   Show the application version and exit\n"
                 "  --help, -h      Show this help and exit\n\n"
@@ -111,9 +116,11 @@ bool Device_t::loadConfig() {
                 useOled_ = j.value("use_oled", useOled_);
                 useAht21b_ = j.value("use_aht21b", useAht21b_);
                 useBh1750_ = j.value("use_bh1750", useBh1750_);
+                useWeb_ = j.value("use_web", useWeb_);
                 aht21bAddr_ = j.value("aht21b_address", aht21bAddr_);
                 bh1750Addr_ = j.value("bh1750_address", bh1750Addr_);
                 oledAddr_ = j.value("oled_address", oledAddr_);
+                webPort_ = static_cast<uint16_t>(j.value("web_port", static_cast<int>(webPort_)));
                 // Aplicar las direcciones a los drivers antes de begin().
                 aht21b_.setAddress(aht21bAddr_);
                 bh1750_.setAddress(bh1750Addr_);
@@ -244,23 +251,38 @@ void Device_t::printDeviceSummary(bool hardwareReady) {
 void Device_t::printReadings() {
     // Solo se muestran los dispositivos detectados al arrancar; un sensor
     // ausente no aparece (ni se lee, ni gasta tiempo en el bus).
-    std::printf("[%s] loop=%lu", timestamp().c_str(), loopCount_);
+    Web::Readings r = snapshotReadings();
+    std::printf("[%s] loop=%lu", r.timestamp.c_str(), r.loop_count);
     if (useAht21b_) {
-        if (aht21bOk_) {
-            std::printf(" | Temp %.2f C | RH %.1f %%", temperatureC_, humidityPct_);
+        if (r.aht21b_ok) {
+            std::printf(" | Temp %.2f C | RH %.1f %%", r.temperature_c, r.humidity_pct);
         } else {
             std::printf(" | AHT21B: read error");
         }
     }
     if (useBh1750_) {
-        if (bh1750Ok_) {
-            std::printf(" | Lux %.1f", lux_);
+        if (r.bh1750_ok) {
+            std::printf(" | Lux %.1f", r.lux);
         } else {
             std::printf(" | BH1750: read error");
         }
     }
     std::printf("\n");
     std::fflush(stdout);
+}
+
+Web::Readings Device_t::snapshotReadings() const {
+    std::lock_guard<std::mutex> lock(readingsMutex_);
+    Web::Readings r;
+    r.aht21b_ok = aht21bOk_;
+    r.temperature_c = temperatureC_;
+    r.humidity_pct = humidityPct_;
+    r.bh1750_ok = bh1750Ok_;
+    r.lux = lux_;
+    r.loop_count = loopCount_;
+    r.version = VERSION;
+    r.timestamp = lastTimestamp_;
+    return r;
 }
 
 void Device_t::updateDisplay() {
@@ -323,17 +345,50 @@ void Device_t::run() {
     const bool hardwareReady = initHardware();
     printDeviceSummary(hardwareReady);
 
+    if (useWeb_) {
+        webServer_ = std::make_unique<Web::WebServer>(
+            webPort_, [this]() { return snapshotReadings(); });
+        if (!webServer_->start()) {
+            std::fprintf(stderr, "[web] disabled (failed to start on port %u)\n",
+                         static_cast<unsigned>(webPort_));
+            webServer_.reset();
+        }
+    }
+
     // 5) Bucle principal: lee los sensores, imprime cada printIntervalMs y
     //    refresca el OLED, hasta Ctrl+C.
     while (!g_stopRequested.load()) {
+        bool ahtOk = false;
+        bool bhOk = false;
+        float temp = 0.0f;
+        float hum = 0.0f;
+        float lux = 0.0f;
+
         if (useAht21b_) {
-            aht21bOk_ = aht21b_.read(&temperatureC_, &humidityPct_);
+            ahtOk = aht21b_.read(&temp, &hum);
         }
         if (useBh1750_) {
-            bh1750Ok_ = bh1750_.read(&lux_);
+            bhOk = bh1750_.read(&lux);
         }
 
-        if (loopCount_ == 0 || loopCount_ % (printIntervalMs_ / loopDelayMs_) == 0) {
+        {
+            std::lock_guard<std::mutex> lock(readingsMutex_);
+            aht21bOk_ = ahtOk;
+            bh1750Ok_ = bhOk;
+            if (ahtOk) {
+                temperatureC_ = temp;
+                humidityPct_ = hum;
+            }
+            if (bhOk) {
+                lux_ = lux;
+            }
+            lastTimestamp_ = timestamp();
+        }
+
+            const int intervalTicks = (printIntervalMs_ > 0 && loopDelayMs_ > 0)
+                                      ? (printIntervalMs_ / loopDelayMs_)
+                                      : 1;
+        if (loopCount_ == 0 || (intervalTicks > 0 && loopCount_ % static_cast<unsigned long>(intervalTicks) == 0)) {
             printReadings();
             updateDisplay();
         }
@@ -342,6 +397,9 @@ void Device_t::run() {
         bcm2835_delay(static_cast<uint32_t>(loopDelayMs_));
     }
 
+    if (webServer_) {
+        webServer_->stop();
+    }
     std::printf("\nBye (App v%s).\n", VERSION);
 }
 
