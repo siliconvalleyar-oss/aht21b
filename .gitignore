@@ -52,10 +52,13 @@ Thumbs.db
 *.log
 *.cache
 
-# Dependencias externas (si se instalan localmente)
-libs/
-external/
-dependencies/
+# Directorios y archivos generados por Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.python
+.pytest-cache/
 
 # Directorios y archivos de IDEs
 .vscode/
