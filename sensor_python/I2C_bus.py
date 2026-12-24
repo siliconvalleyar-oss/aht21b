@@ -3,13 +3,15 @@
 Python adapter for I2C bus operations using smbus2.
 Adapted from src/drivers/I2C_bus.cpp which uses bcm2835 BSC1 direct registers.
 
-This provides timeout-protected I2C transactions for Raspberry Pi Linux.
+Usa transacciones I2C "crudas" (i2c_rdwr) sin byte de registro, igual que
+bcm2835_i2c_write/read en el C++: los sensores AHT21B y BH1750 reciben los
+comandos tal cual y leen desde el registro actual.
 """
 
-import smbus2
 import time
-import struct
-from typing import List, Optional
+
+import smbus2
+from smbus2 import i2c_msg
 
 
 class I2CError(Exception):
@@ -19,7 +21,7 @@ class I2CError(Exception):
 
 class I2CBus:
     """
-    Wrapper for I2C bus operations with timeout protection.
+    Wrapper for I2C bus operations.
     Corresponds to the C++ I2C_bus namespace functions.
     """
 
@@ -28,36 +30,38 @@ class I2CBus:
         Initialize I2C bus.
         bus_number: 1 for /dev/i2c-1 (typical on Raspberry Pi)
         """
-        self.bus = smbus2.SMBus(bus_number)
+        self.bus_number = bus_number
+        try:
+            self.bus = smbus2.SMBus(bus_number)
+        except OSError as e:
+            raise I2CError(f"No se pudo abrir /dev/i2c-{bus_number}: {e}") from e
 
     def write(self, addr: int, data: bytes, timeout_us: int = 100000) -> bool:
         """
-        Write bytes to I2C address with timeout.
+        Write bytes to I2C address (raw write, no register byte).
         Corresponds to C++ I2C::write().
+        Lanza I2CError si el bus no acepta la transacción (NACK, timeout...).
         """
         try:
-            # smbus2.write_i2c_block_data doesn't support timeout directly,
-            # so we use write_byte_data in a loop for multi-byte writes
-            # or use the SMBus protocol with proper timing
-            self.bus.write_i2c_block_data(addr, 0, data)
+            # i2c_rdwr envía exactamente los bytes dados: sin byte de registro.
+            # El timeout lo gestiona el driver i2c-dev del kernel de la Pi.
+            self.bus.i2c_rdwr(i2c_msg.write(addr, bytes(data)))
             return True
         except (OSError, IOError) as e:
-            # Convert to I2CError with meaningful message
-            raise I2CError(f"I2C write to 0x{addr:02X} failed: {e}")
+            raise I2CError(f"I2C write to 0x{addr:02X} failed: {e}") from e
 
     def read(self, addr: int, length: int, timeout_us: int = 100000) -> bytes:
         """
-        Read bytes from I2C address with timeout.
+        Read bytes from I2C address (raw read, no register byte).
         Corresponds to C++ I2C::read().
+        Lanza I2CError si el bus no acepta la transacción.
         """
         try:
-            # Read block data from register 0
-            # For AHT21B/BH1750 we typically read from the current register
-            # or we use read_i2c_block_data
-            result = self.bus.read_i2c_block_data(addr, 0, length)
-            return bytes(result)
+            msg = i2c_msg.read(addr, length)
+            self.bus.i2c_rdwr(msg)
+            return bytes(msg)
         except (OSError, IOError) as e:
-            raise I2CError(f"I2C read from 0x{addr:02X} failed: {e}")
+            raise I2CError(f"I2C read from 0x{addr:02X} failed: {e}") from e
 
     def write_then_read(self, addr: int, write_data: bytes, read_length: int,
                         timeout_us: int = 100000) -> bytes:
@@ -66,13 +70,17 @@ class I2CBus:
         Corresponds to combined write+read transactions.
         """
         try:
-            # First write
-            self.bus.write_i2c_block_data(addr, 0, write_data)
-            # Then read
-            result = self.bus.read_i2c_block_data(addr, 0, read_length)
-            return bytes(result)
+            write_msg = i2c_msg.write(addr, bytes(write_data))
+            read_msg = i2c_msg.read(addr, read_length)
+            self.bus.i2c_rdwr(write_msg, read_msg)
+            return bytes(read_msg)
         except (OSError, IOError) as e:
-            raise I2CError(f"I2C write-then-read to 0x{addr:02X} failed: {e}")
+            raise I2CError(
+                f"I2C write-then-read to 0x{addr:02X} failed: {e}") from e
+
+    def close(self) -> None:
+        """Cierra el descriptor del bus I2C."""
+        self.bus.close()
 
 
 # CRC8 calculation (polynomial 0x31, init 0xFF) - same as AHT21B_decode.hpp
@@ -122,21 +130,3 @@ class BH1750Commands:
     kPowerOn = 0x01
     kReset = 0x07
     kContHResMode = 0x10
-
-
-# Example usage pattern:
-"""
-from sensor_python.I2C_bus import I2CBus, crc8, delay_ms
-
-bus = I2CBus()  # uses /dev/i2c-1
-
-# AHT21B init
-bus.write(AHT21B_DEFAULT_ADDR, bytes([0xBE, 0x08, 0x00]))
-delay_ms(50)
-
-# Read status
-status = bus.read(AHT21B_DEFAULT_ADDR, 1)[0]
-while status & 0x80:  # busy flag
-    delay_ms(20)
-    status = bus.read(AHT21B_DEFAULT_ADDR, 1)[0]
-"""
