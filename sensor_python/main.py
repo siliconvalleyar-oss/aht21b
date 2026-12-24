@@ -5,9 +5,10 @@ Adapted from src/main.cpp and src/engine/Device_t.cpp.
 
 Usage: python3 main.py [--version] [--help]
 
-Hace lo mismo que el C++ en modo consola: lee AHT21B (temperatura/humedad) y
-BH1750 (luz) por I2C, con auto-detección, configuración (config/config.cfg) y
-el mismo formato de salida. Sin OLED (y sin servidor web) por ahora.
+Hace lo mismo que el C++ en modo consola + servidor web: lee AHT21B
+(temperatura/humedad) y BH1750 (luz) por I2C, con auto-detección,
+configuración (config/config.cfg) y el mismo formato de salida. Sin OLED.
+Expone las lecturas en http://<ip>:8080/ (y /api/readings, /health).
 """
 
 import argparse
@@ -30,12 +31,14 @@ from sensor_python.I2C_bus import (
     AHT21B_DEFAULT_ADDR,
     BH1750_DEFAULT_ADDR,
 )
+from sensor_python.WebServer import WebServer
 
 # Defaults (matching Device_t.hpp defaults)
 LOOP_DELAY_MS = 1000
 PRINT_INTERVAL_MS = 2000
 AHT21B_ADDRESS = AHT21B_DEFAULT_ADDR
 BH1750_ADDRESS = BH1750_DEFAULT_ADDR
+WEB_PORT = 8080
 
 # Parada cooperativa (SIGINT/SIGTERM), como g_stopRequested en el C++.
 stop_event = threading.Event()
@@ -72,8 +75,10 @@ def load_config() -> dict:
         "print_interval_ms": PRINT_INTERVAL_MS,
         "use_aht21b": True,
         "use_bh1750": True,
+        "use_web": True,
         "aht21b_address": AHT21B_ADDRESS,
         "bh1750_address": BH1750_ADDRESS,
+        "web_port": WEB_PORT,
     }
 
     candidates = [
@@ -93,10 +98,12 @@ def load_config() -> dict:
         cfg["print_interval_ms"] = int(data.get("print_interval_ms", cfg["print_interval_ms"]))
         cfg["use_aht21b"] = bool(data.get("use_aht21b", cfg["use_aht21b"]))
         cfg["use_bh1750"] = bool(data.get("use_bh1750", cfg["use_bh1750"]))
+        cfg["use_web"] = bool(data.get("use_web", cfg["use_web"]))
         cfg["aht21b_address"] = _parse_address(
             data.get("aht21b_address", cfg["aht21b_address"]))
         cfg["bh1750_address"] = _parse_address(
             data.get("bh1750_address", cfg["bh1750_address"]))
+        cfg["web_port"] = int(data.get("web_port", cfg["web_port"]))
     except (OSError, ValueError, TypeError) as e:
         print(f"[config] config.cfg invalid, using defaults ({e})",
               file=sys.stderr)
@@ -117,7 +124,7 @@ def main() -> int:
     )
     parser.add_argument("--version", "-v", action="store_true")
     parser.add_argument("--help", "-h", action="store_true")
-    args, unknown = parser.parse_known_args()
+    args, _unknown = parser.parse_known_args()
 
     if args.version:
         print(f"App v{version}")
@@ -125,7 +132,7 @@ def main() -> int:
     if args.help:
         print("Usage: main.py [options]\n"
               "Reads temperature/humidity (AHT21B) and light (BH1750) over\n"
-              "I2C using smbus2 (no OLED / web server yet).\n\n"
+              "I2C using smbus2, with an HTTP web server (no OLED yet).\n\n"
               "Options:\n"
               "  --version, -v   Show the application version and exit\n"
               "  --help, -h      Show this help and exit")
@@ -142,6 +149,8 @@ def main() -> int:
     print_interval_ms = cfg["print_interval_ms"]
     use_aht21b = cfg["use_aht21b"]
     use_bh1750 = cfg["use_bh1750"]
+    use_web = cfg["use_web"]
+    web_port = cfg["web_port"]
     aht21b_addr = cfg["aht21b_address"]
     bh1750_addr = cfg["bh1750_address"]
 
@@ -191,7 +200,33 @@ def main() -> int:
     else:
         print("[hw] Dispositivos activos: ninguno (modo consola, sin I2C)")
 
-    # Valores actuales (como los miembros de Device_t).
+    # Estado de las últimas lecturas, compartido con el servidor web (como
+    # snapshotReadings() del C++, protegido con mutex).
+    readings_lock = threading.Lock()
+    readings = {
+        "version": version,
+        "timestamp": "",
+        "loop_count": 0,
+        "aht21b_ok": False,
+        "temperature_c": 0.0,
+        "humidity_pct": 0.0,
+        "bh1750_ok": False,
+        "lux": 0.0,
+    }
+
+    def snapshot_readings() -> dict:
+        with readings_lock:
+            return dict(readings)
+
+    # Servidor web opcional (use_web / web_port en config/config.cfg).
+    web_server = None
+    if use_web:
+        web_server = WebServer(web_port, snapshot_readings)
+        if not web_server.start():
+            print(f"[web] disabled (failed to start on port {web_port})",
+                  file=sys.stderr)
+            web_server = None
+
     aht_ok = False
     bh_ok = False
     temperature_c = 0.0
@@ -222,6 +257,17 @@ def main() -> int:
                 if bh_ok:
                     lux = value
 
+            # Actualizar el snapshot que sirve el servidor web.
+            with readings_lock:
+                readings["aht21b_ok"] = aht_ok
+                readings["bh1750_ok"] = bh_ok
+                if aht_ok:
+                    readings["temperature_c"] = temperature_c
+                    readings["humidity_pct"] = humidity_pct
+                if bh_ok:
+                    readings["lux"] = lux
+                readings["timestamp"] = timestamp()
+
             # Print every printIntervalMs (loop 0 y múltiplos, como el C++).
             if loop_count == 0 or loop_count % interval_ticks == 0:
                 line = f"[{timestamp()}] loop={loop_count}"
@@ -242,6 +288,8 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if web_server is not None:
+            web_server.stop()
         if i2c is not None:
             i2c.close()
 

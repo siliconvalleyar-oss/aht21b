@@ -4,6 +4,15 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es/1.0.0/).
 La versión coincide siempre con el archivo `VERSION` y con el último tag
 (`vX.Y.Z`, ver `LEARNINGS.md`).
 
+## [0.3.3] - 2026-12-24
+
+### Añadido
+- **Servidor web en el port Python** (`sensor_python/WebServer.py`): igual que
+  `WebServer.cpp` del C++. Escucha en el puerto 8080 (`web_port` en
+  `config/config.cfg`, `use_web` para activarlo/desactivarlo) y expone
+  `GET /` (dashboard HTML con auto-recarga), `/api/readings` (JSON),
+  `/health` y 404 para el resto.
+
 ## [0.3.2] - 2026-12-24
 
 ### Corregido
