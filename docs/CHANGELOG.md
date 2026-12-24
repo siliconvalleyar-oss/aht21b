@@ -4,6 +4,25 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es/1.0.0/).
 La versión coincide siempre con el archivo `VERSION` y con el último tag
 (`vX.Y.Z`, ver `LEARNINGS.md`).
 
+## [0.3.2] - 2026-12-24
+
+### Corregido
+- **Port Python (`sensor_python/`)**: ahora hace lo mismo que el C++ en modo
+  consola (sin OLED ni servidor web):
+  - `I2C_bus.py` usa transacciones crudas `i2c_rdwr` (sin byte de registro
+    extra) en lugar de `write_i2c_block_data`/`read_i2c_block_data`.
+  - `AHT21B.py`: guarda el bus en `self._bus` (antes `NameError`),
+    `read()` devuelve `(ok, temp, hum)`, captura errores I2C y reutiliza la
+    decodificación de `AHT21B_decode.py`.
+  - `AHT21B_decode.py`: rango de temperatura -40..85 °C (igual que el C++).
+  - `BH1750.py`: corregido el `ImportError` de `lux_from_raw`; `read()`
+    devuelve `None` si falla.
+  - `main.py`: `--version`/`--help`, `config/config.cfg`, auto-detección,
+    mismo formato de salida del C++, `SIGINT`/`SIGTERM` limpio y fuera el
+    `%%` literal.
+- Se quita `__pycache__/` del control de versiones y se restauran las
+  entradas de Python en `.gitignore`.
+
 ## [0.2.9] - 2026-08-17
 
 ### Verificado
