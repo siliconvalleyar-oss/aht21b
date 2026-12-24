@@ -1,10 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 
 #include "drivers/AHT21B.hpp"
 #include "drivers/BH1750.hpp"
+#include "web/WebServer.hpp"
 
 // Clase SSD1306 declarada por adelantado para no arrastrar las cabeceras de
 // bcm2835/SSD1306 a los usuarios de esta cabecera (se incluyen en el .cpp).
@@ -53,6 +56,9 @@ private:
     // Vuelca las últimas lecturas al OLED (si está disponible).
     void updateDisplay();
 
+    // Snapshot thread-safe para el servidor web.
+    Web::Readings snapshotReadings() const;
+
     // Argumentos de la línea de comandos (se copian para no depender de la
     // vida de argv_ de main()).
     int argc_ = 0;
@@ -64,10 +70,12 @@ private:
     bool useOled_ = true;           // display SSD1306 opcional
     bool useAht21b_ = true;         // sensor de temperatura/humedad
     bool useBh1750_ = true;         // sensor de luz
+    bool useWeb_ = true;            // servidor web HTTP
     uint8_t aht21bAddr_ = AHT21B::kDefaultAddress;
     uint8_t bh1750Addr_ = BH1750::kDefaultAddress;
     uint8_t oledAddr_ = 0x3C;
     uint32_t i2cBaudrateHz_ = 100000;
+    uint16_t webPort_ = 8080;
 
     // ---- Drivers (construidos con la dirección por defecto; la dirección
     //      efectiva se aplica con setAddress() al cargar la configuración) ----
@@ -80,9 +88,14 @@ private:
     float lux_ = 0.0f;
     bool aht21bOk_ = false;
     bool bh1750Ok_ = false;
+    std::string lastTimestamp_;
 
     // Puntero opaco al display (nullptr si no hay OLED o falló su init).
     SSD1306* oled_ = nullptr;
+
+    // Servidor web opcional que expone las lecturas por HTTP/JSON.
+    std::unique_ptr<Web::WebServer> webServer_;
+    mutable std::mutex readingsMutex_;
 
     unsigned long loopCount_ = 0;
 };

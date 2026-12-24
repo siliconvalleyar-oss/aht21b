@@ -42,6 +42,9 @@ make clean && make -j4
 sudo ./bin/App            # con OLED (bcm2835 necesita /dev/mem)
 ```
 
+Servidor web (Raspberry Pi): con `use_web=true` en `config/config.cfg`, la app expone
+`http://<ip-de-la-pi>:8080/` (dashboard) y `http://<ip-de-la-pi>:8080/api/readings` (JSON).
+
 Salida típica:
 
 ```
