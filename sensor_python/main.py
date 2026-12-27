@@ -67,7 +67,7 @@ def _parse_address(value) -> int:
 
 def load_config() -> dict:
     """
-   Lee config/config.cfg (JSON) como Device_t::loadConfig() en el C++.
+    Lee config/config.cfg (JSON) como Device_t::loadConfig() en el C++.
     Cualquier clave ausente o error mantiene los valores por defecto.
     """
     cfg = {
@@ -203,6 +203,9 @@ def main() -> int:
     # Estado de las últimas lecturas, compartido con el servidor web (como
     # snapshotReadings() del C++, protegido con mutex).
     readings_lock = threading.Lock()
+    # Valores últimos conocidos para usar cuando una lectura falla (CRC mismatch, etc.)
+    last_known_temp = 0.0
+    last_known_hum = 0.0
     readings = {
         "version": version,
         "timestamp": "",
@@ -213,10 +216,6 @@ def main() -> int:
         "bh1750_ok": False,
         "lux": 0.0,
     }
-
-    # Valores últimos conocidos (para cuando la lectura falle)
-    last_known_temp = 0.0
-    last_known_hum = 0.0
 
     def snapshot_readings() -> dict:
         with readings_lock:
@@ -250,8 +249,6 @@ def main() -> int:
             bh_ok = False
 
             if use_aht21b and aht21b is not None:
-                # Pequeña delay entre lecturas para estabilidad del I2C
-                stop_event.wait(0.01)  # 10ms wait that can be interrupted
                 aht_ok, temp, hum = aht21b.read()
                 if aht_ok:
                     temperature_c = temp
@@ -259,7 +256,10 @@ def main() -> int:
                     last_known_temp = temp
                     last_known_hum = hum
                 else:
-                    # Usar valores últimos conocidos si la lectura falla
+                    # Usar valores últimos conocidos si la lectura falla (CRC mismatch,
+                    # sensor en rango físico pero error de checksum). Esto evita que la
+                    # app muestre 0.0 o valores invariables cuando el sensor tiene
+                    # lecturas intermitentes.
                     temperature_c = last_known_temp
                     humidity_pct = last_known_hum
 
@@ -280,7 +280,7 @@ def main() -> int:
                     readings["lux"] = lux
                 readings["timestamp"] = timestamp()
 
-            # Print cada printIntervalMs (loop 0 y múltiplos, como el C++).
+            # Print every printIntervalMs (loop 0 y múltiplos, como el C++).
             if loop_count == 0 or loop_count % interval_ticks == 0:
                 line = f"[{timestamp()}] loop={loop_count}"
                 if use_aht21b:
