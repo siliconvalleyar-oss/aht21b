@@ -203,6 +203,9 @@ def main() -> int:
     # Estado de las últimas lecturas, compartido con el servidor web (como
     # snapshotReadings() del C++, protegido con mutex).
     readings_lock = threading.Lock()
+    # Valores últimos conocidos para usar cuando una lectura falla (CRC mismatch, etc.)
+    last_known_temp = 0.0
+    last_known_hum = 0.0
     readings = {
         "version": version,
         "timestamp": "",
@@ -250,6 +253,15 @@ def main() -> int:
                 if aht_ok:
                     temperature_c = temp
                     humidity_pct = hum
+                    last_known_temp = temp
+                    last_known_hum = hum
+                else:
+                    # Usar valores últimos conocidos si la lectura falla (CRC mismatch,
+                    # sensor en rango físico pero error de checksum). Esto evita que la
+                    # app muestre 0.0 o valores invariables cuando el sensor tiene
+                    # lecturas intermitentes.
+                    temperature_c = last_known_temp
+                    humidity_pct = last_known_hum
 
             if use_bh1750 and bh1750 is not None:
                 value = bh1750.read()
